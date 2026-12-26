@@ -6,3 +6,4 @@ scikit-image
 scikit-learn==1.8.0
 Pillow
 reportlab
+ai-edge-litert==2.5.0
