@@ -281,6 +281,24 @@ if page == "Overview":
     b.metric("NORMAL outputs", normal_count)
     c.metric("PNEUMONIA outputs", pneumonia_count)
 
+    left_chart, right_chart = st.columns([1.15, 1])
+    with left_chart:
+        st.markdown("#### Prediction distribution")
+        distribution = pd.DataFrame(
+            {"Predictions": [normal_count, pneumonia_count]},
+            index=["NORMAL", "PNEUMONIA"],
+        )
+        st.bar_chart(distribution, use_container_width=True, color="#18a66a")
+    with right_chart:
+        st.markdown("#### System status")
+        st.markdown(
+            "<div class='info-card'><div class='step-number'>01 · VALIDATION</div>"
+            "<h3>Chest X-ray screening</h3><p>LiteRT image validator is checked before classification.</p>"
+            "<div class='step-number' style='margin-top:14px'>02 · CLASSIFICATION</div>"
+            "<h3>HOG + SVM</h3><p>Accepted images are processed by the saved SVM model.</p></div>",
+            unsafe_allow_html=True,
+        )
+
     st.markdown("<div class='section-kicker'>WORKFLOW</div>", unsafe_allow_html=True)
     st.markdown("### How Pulmo AI processes an image")
 
@@ -408,10 +426,17 @@ elif page == "New prediction":
                         st.success("NORMAL pattern classified")
 
                     st.metric("Model confidence", f"{confidence:.2f}%")
-
+                    st.progress(max(0.0, min(confidence / 100.0, 1.0)))
                     st.caption(
-                        "Confidence is the model's estimated class probability, "
-                        "not clinical certainty."
+                        "This bar visualizes the model's estimated class probability. "
+                        "It is not a measure of clinical certainty or diagnostic reliability."
+                    )
+                    st.markdown(
+                        "<div class='info-card'><div class='step-number'>NEXT STEP</div>"
+                        "<h3>Professional review required</h3>"
+                        "<p>This experimental output must be interpreted by a qualified "
+                        "healthcare professional alongside the original image and clinical context.</p></div>",
+                        unsafe_allow_html=True,
                     )
 
                 pdf_bytes = create_pdf(record)
@@ -435,9 +460,29 @@ elif page == "Prediction history":
 
     if st.session_state.history:
         frame = pd.DataFrame(st.session_state.history)
+        filter_col, search_col = st.columns([1, 2])
+        with filter_col:
+            prediction_filter = st.selectbox(
+                "Filter by output", ["All", "NORMAL", "PNEUMONIA"]
+            )
+        with search_col:
+            patient_search = st.text_input(
+                "Search patient or ID", placeholder="Enter a name or patient ID"
+            )
 
+        visible = frame.copy()
+        if prediction_filter != "All":
+            visible = visible[visible["Prediction"] == prediction_filter]
+        if patient_search.strip():
+            term = patient_search.strip().lower()
+            visible = visible[
+                visible["Patient"].astype(str).str.lower().str.contains(term, na=False)
+                | visible["Patient ID"].astype(str).str.lower().str.contains(term, na=False)
+            ]
+
+        st.caption(f"Showing {len(visible)} of {len(frame)} session records")
         st.dataframe(
-            frame,
+            visible,
             use_container_width=True,
             hide_index=True,
         )
