@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+import hmac
 import pickle
 
 from ai_edge_litert.interpreter import Interpreter
@@ -88,6 +89,57 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def require_admin_login() -> None:
+    """Keep the application and its database-backed pages behind one admin login."""
+    if st.session_state.get("admin_authenticated", False):
+        return
+
+    st.markdown(
+        """
+        <div class="hero">
+          <div class="eyebrow">SECURE WORKSPACE</div>
+          <h1>Pulmo AI</h1>
+          <p>Administrator sign-in is required to access the research workspace.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    left, center, right = st.columns([1, 1.2, 1])
+    with center:
+        st.markdown("### Administrator login")
+        with st.form("admin_login_form"):
+            password = st.text_input(
+                "Administrator password",
+                type="password",
+                autocomplete="current-password",
+            )
+            submitted = st.form_submit_button(
+                "Sign in", type="primary", use_container_width=True
+            )
+
+        if submitted:
+            try:
+                expected_password = str(st.secrets["ADMIN_PASSWORD"])
+            except Exception:
+                st.error(
+                    "ADMIN_PASSWORD is missing from Streamlit app Secrets. "
+                    "Add it and restart the app."
+                )
+                st.stop()
+
+            if hmac.compare_digest(password, expected_password):
+                st.session_state["admin_authenticated"] = True
+                st.rerun()
+            else:
+                st.error("Incorrect password. Please try again.")
+
+    st.stop()
+
+
+require_admin_login()
 
 
 @st.cache_resource(show_spinner="Loading the trained SVM model...")
@@ -210,8 +262,8 @@ def get_supabase_client():
     """Create the Supabase client from Streamlit's private app secrets."""
     try:
         project_url = st.secrets["SUPABASE_URL"]
-        publishable_key = st.secrets["SUPABASE_KEY"]
-        return create_client(project_url, publishable_key)
+        secret_key = st.secrets["SUPABASE_KEY"]
+        return create_client(project_url, secret_key)
     except Exception:
         return None
 
@@ -304,6 +356,10 @@ with st.sidebar:
         """,
         unsafe_allow_html=True,
     )
+
+    if st.button("Log out", use_container_width=True):
+        st.session_state["admin_authenticated"] = False
+        st.rerun()
 
     st.markdown("<div class='section-kicker'>WORKSPACE</div>", unsafe_allow_html=True)
     page = st.radio(
