@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 import hmac
 import pickle
+import time
 
 from ai_edge_litert.interpreter import Interpreter
 import cv2
@@ -96,6 +97,15 @@ def require_admin_login() -> None:
     if st.session_state.get("admin_authenticated", False):
         return
 
+    lockout_until = float(st.session_state.get("admin_lockout_until", 0))
+    seconds_remaining = int(lockout_until - time.time()) + 1
+    if seconds_remaining > 0:
+        st.error(
+            f"Too many failed sign-in attempts. Try again in "
+            f"{seconds_remaining} seconds."
+        )
+        st.stop()
+
     st.markdown(
         """
         <div class="hero">
@@ -132,9 +142,25 @@ def require_admin_login() -> None:
 
             if hmac.compare_digest(password, expected_password):
                 st.session_state["admin_authenticated"] = True
+                st.session_state["admin_failed_attempts"] = 0
                 st.rerun()
             else:
-                st.error("Incorrect password. Please try again.")
+                failed_attempts = int(
+                    st.session_state.get("admin_failed_attempts", 0)
+                ) + 1
+                if failed_attempts >= 5:
+                    st.session_state["admin_failed_attempts"] = 0
+                    st.session_state["admin_lockout_until"] = time.time() + 300
+                    st.error(
+                        "Too many failed attempts. Sign-in is locked for "
+                        "5 minutes in this browser session."
+                    )
+                else:
+                    st.session_state["admin_failed_attempts"] = failed_attempts
+                    st.error(
+                        f"Incorrect password. {5 - failed_attempts} "
+                        "attempts remaining before a 5-minute lockout."
+                    )
 
     st.stop()
 
