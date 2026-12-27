@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
+from supabase import create_client
 from PIL import Image
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
@@ -204,12 +205,93 @@ def create_pdf(record: dict) -> bytes:
     return buffer.getvalue()
 
 
+@st.cache_resource(show_spinner=False)
+def get_supabase_client():
+    """Create the Supabase client from Streamlit's private app secrets."""
+    try:
+        project_url = st.secrets["SUPABASE_URL"]
+        publishable_key = st.secrets["SUPABASE_KEY"]
+        return create_client(project_url, publishable_key)
+    except Exception:
+        return None
+
+
+def load_persistent_history(client) -> list[dict]:
+    """Load the most recent demo prediction records from Supabase."""
+    if client is None:
+        return []
+
+    response = (
+        client.table("prediction_history")
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(500)
+        .execute()
+    )
+
+    records = []
+    for row in response.data or []:
+        created_at = row.get("created_at")
+        if created_at:
+            try:
+                date_label = datetime.fromisoformat(
+                    created_at.replace("Z", "+00:00")
+                ).astimezone().strftime("%Y-%m-%d %H:%M")
+            except (TypeError, ValueError):
+                date_label = str(created_at)
+        else:
+            date_label = ""
+
+        records.append({
+            "Date": date_label,
+            "Patient": row.get("patient_name") or "Not provided",
+            "Patient ID": row.get("patient_id") or "Not provided",
+            "Age": row.get("patient_age"),
+            "Sex": row.get("patient_sex") or "Prefer not to say",
+            "Prediction": row.get("prediction"),
+            "Confidence": float(row.get("confidence") or 0) * 100,
+        })
+
+    return records
+
+
+def save_prediction(client, record: dict) -> None:
+    """Save a demo prediction without uploading or storing the X-ray image."""
+    if client is None:
+        raise RuntimeError(
+            "Supabase is not configured. Check SUPABASE_URL and SUPABASE_KEY "
+            "in Streamlit app Secrets."
+        )
+
+    client.table("prediction_history").insert({
+        "patient_name": record["Patient"],
+        "patient_id": record["Patient ID"],
+        "patient_age": record["Age"],
+        "patient_sex": record["Sex"],
+        "prediction": record["Prediction"],
+        "confidence": float(record["Confidence"]) / 100.0,
+    }).execute()
+
+
 if "history" not in st.session_state:
     st.session_state.history = []
 
 if "latest_record" not in st.session_state:
     st.session_state.latest_record = None
 
+supabase_client = get_supabase_client()
+try:
+    database_history = load_persistent_history(supabase_client)
+    database_ready = supabase_client is not None
+    database_error = None
+except Exception as exc:
+    database_history = []
+    database_ready = False
+    database_error = str(exc)
+
+history_records = (
+    database_history if database_ready else st.session_state.history
+)
 
 
 with st.sidebar:
@@ -241,7 +323,7 @@ with st.sidebar:
 page_descriptions = {
     "Overview": ("YOUR WORKSPACE", "Welcome to Pulmo AI", "A machine-learning research interface for chest X-ray image validation and experimental classification."),
     "New prediction": ("IMAGE ANALYSIS", "Start a new analysis", "Enter case details and upload a chest X-ray for the research model to process."),
-    "Prediction history": ("RECENT ACTIVITY", "Prediction history", "Review and export the results generated during this active session."),
+    "Prediction history": ("RECENT ACTIVITY", "Prediction history", "Review and export demo results saved in the database."),
     "About the model": ("TECHNICAL OVERVIEW", "About the model", "Review the image-processing pipeline, classifier configuration and model files."),
 }
 current_eyebrow, current_title, current_description = page_descriptions[page]
@@ -267,9 +349,9 @@ st.markdown(
 
 
 if page == "Overview":
-    total = len(st.session_state.history)
+    total = len(history_records)
     normal_count = sum(
-        r["Prediction"] == "NORMAL" for r in st.session_state.history
+        r["Prediction"] == "NORMAL" for r in history_records
     )
     pneumonia_count = total - normal_count
 
@@ -309,11 +391,18 @@ if page == "Overview":
         "feature extraction, and passed to the saved SVM classifier."
     )
 
-    st.info(
-        "Prediction history is kept only in the current browser session. "
-        "It is cleared when the session ends; this prototype does not store "
-        "patient records in a database."
-    )
+    if database_ready:
+        st.success("Supabase connected. Demo prediction history is saved persistently.")
+    elif database_error:
+        st.warning(
+            "Supabase could not be reached. Showing session-only history. "
+            f"Database error: {database_error}"
+        )
+    else:
+        st.warning(
+            "Supabase is not configured. Add SUPABASE_URL and SUPABASE_KEY "
+            "to Streamlit app Secrets to enable persistent demo history."
+        )
 
 
 elif page == "New prediction":
@@ -408,6 +497,21 @@ elif page == "New prediction":
                 st.session_state.history.insert(0, record)
                 st.session_state.latest_record = record
 
+                if supabase_client is not None:
+                    try:
+                        save_prediction(supabase_client, record)
+                        st.success("Demo prediction saved to the database.")
+                    except Exception as database_exc:
+                        st.warning(
+                            "Prediction completed, but it could not be saved "
+                            f"to Supabase: {database_exc}"
+                        )
+                else:
+                    st.warning(
+                        "Prediction completed, but persistent history is unavailable "
+                        "because Supabase is not connected."
+                    )
+
                 left, right = st.columns([1, 1])
 
                 with left:
@@ -458,8 +562,8 @@ elif page == "Prediction history":
     st.markdown("<div class='section-kicker'>SESSION RECORDS</div>", unsafe_allow_html=True)
     st.subheader("Your recent analyses")
 
-    if st.session_state.history:
-        frame = pd.DataFrame(st.session_state.history)
+    if history_records:
+        frame = pd.DataFrame(history_records)
         filter_col, search_col = st.columns([1, 2])
         with filter_col:
             prediction_filter = st.selectbox(
@@ -480,7 +584,7 @@ elif page == "Prediction history":
                 | visible["Patient ID"].astype(str).str.lower().str.contains(term, na=False)
             ]
 
-        st.caption(f"Showing {len(visible)} of {len(frame)} session records")
+        st.caption(f"Showing {len(visible)} of {len(frame)} saved demo records")
         st.dataframe(
             visible,
             use_container_width=True,
@@ -497,7 +601,7 @@ elif page == "Prediction history":
         )
 
     else:
-        st.info("No predictions have been made in this session yet.")
+        st.info("No saved demo predictions were found yet.")
 
 
 elif page == "About the model":
